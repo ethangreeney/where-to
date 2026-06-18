@@ -1,0 +1,8 @@
+node_modules
+dist
+.dev.vars
+.cf-deploy.env
+.cf-secrets.json
+.wrangler
+*.log
+.DS_Store
