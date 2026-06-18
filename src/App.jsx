@@ -7,38 +7,45 @@ const RADII = [
   { label: 'Worth a trip', sub: '15 km', value: 15000 },
 ]
 
-const EXAMPLES = [
-  'quick japanese lunch',
-  'date night, not too pricey',
-  'good coffee and a pastry',
-  'cheap but actually good',
-  'somewhere worth a short drive',
-]
+const EXAMPLES = ['japanese lunch', 'date night', 'good coffee', 'cheap eats', 'fish and chips']
 
 const priceStr = (n) => (n ? '$'.repeat(n) : '')
+const kmToRadius = (km) => Math.round(Math.max(0.2, Math.min(50, Number(km) || 0)) * 1000)
 
-function Bar({ row }) {
-  const pct = row.max > 0 ? Math.round((row.points / row.max) * 100) : 0
+function redditSearchUrl(name, sub) {
+  return sub
+    ? `https://www.reddit.com/r/${sub}/search/?q=${encodeURIComponent(name)}&restrict_sr=1`
+    : `https://www.reddit.com/search/?q=${encodeURIComponent(`"${name}"`)}`
+}
+
+// One signal: a label + a short fact, with a 10-cell segmented strength bar.
+function Signal({ row }) {
+  const SEG = 10
+  const filled = Math.max(0, Math.min(SEG, Math.round(row.strength * SEG)))
   return (
-    <div>
-      <div className="bar-row">
-        <span className="bar-label">{row.label}</span>
-        <span className="bar-track">
-          <span className="bar-fill" style={{ width: `${pct}%` }} />
-        </span>
-        <span className="bar-val">
-          {row.points} / {row.max}
-        </span>
+    <div className="ev-row">
+      <div className="ev-text">
+        <b>{row.label}</b>
+        <span> · {row.note}</span>
       </div>
-      {row.note && <div className="bar-note">{row.note}</div>}
+      <div className="ev-seg" aria-hidden="true">
+        {Array.from({ length: SEG }, (_, i) => (
+          <span key={i} className={`seg ${i < filled ? 'on' : ''}`} />
+        ))}
+      </div>
     </div>
   )
 }
 
-function Card({ place, index }) {
+function Card({ place, index, redditSub }) {
   const [open, setOpen] = useState(index === 0)
+  const [noPhoto, setNoPhoto] = useState(false)
   const closed = place.openNow === false
   const openNow = place.openNow === true
+
+  const redditHref = redditSearchUrl(place.name, redditSub)
+  const showPhoto = place.photoName && !noPhoto
+
   return (
     <article className="card">
       <div className="card-top">
@@ -74,27 +81,51 @@ function Card({ place, index }) {
             {closed && <span className="badge closed">Closed</span>}
             {place.flags.includes('few-reviews') && <span className="badge warn">Few reviews</span>}
           </div>
-        </div>
-        <div className="score">
-          <div className="score-num">{Math.round(place.score)}</div>
-          <div className="score-of">/ 100</div>
-        </div>
-      </div>
 
-      <p className="why">{place.why}</p>
+          <p className="why">{place.why}</p>
 
-      <div className="evidence">
-        <button className={`ev-toggle ${open ? 'on' : ''}`} onClick={() => setOpen((o) => !o)}>
-          <span className="caret">▶</span>
-          {open ? 'Hide the evidence' : 'Show the evidence'}
-        </button>
-        {open && (
-          <div className="bars">
-            {place.breakdown.map((row) => (
-              <Bar key={row.key} row={row} />
-            ))}
+          <div className="actions">
+            {place.mapsUri && (
+              <a href={place.mapsUri} target="_blank" rel="noreferrer">
+                View on Maps ↗
+              </a>
+            )}
+            <a href={redditHref} target="_blank" rel="noreferrer">
+              {redditSub ? `See what r/${redditSub} says ↗` : 'See what locals say ↗'}
+            </a>
           </div>
-        )}
+
+          <div className="evidence">
+            <button className={`ev-toggle ${open ? 'on' : ''}`} onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+              <span className="caret">▶</span>
+              {open ? 'Hide the evidence' : 'Show the evidence'}
+            </button>
+            <div className="ev-panel" data-open={open ? 'true' : 'false'}>
+              <div className="ev-inner">
+                <div className="bars">
+                  {place.breakdown.map((row) => (
+                    <Signal key={row.key} row={row} />
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div className="card-right">
+          <div className="score">
+            <div className="score-num">{Math.round(place.score)}</div>
+            <div className="score-of">/ 100</div>
+          </div>
+          {showPhoto && (
+            <img
+              className="thumb"
+              src={`/api/photo?name=${encodeURIComponent(place.photoName)}&w=180`}
+              alt=""
+              loading="lazy"
+              onError={() => setNoPhoto(true)}
+            />
+          )}
+        </div>
       </div>
     </article>
   )
@@ -105,6 +136,8 @@ export default function App() {
   const [coords, setCoords] = useState(null) // {lat,lng}
   const [usingGeo, setUsingGeo] = useState(false)
   const [radius, setRadius] = useState(2000)
+  const [customOpen, setCustomOpen] = useState(false)
+  const [customKm, setCustomKm] = useState('3')
   const [query, setQuery] = useState('')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
@@ -157,7 +190,7 @@ export default function App() {
       const body = await res.json()
       if (!res.ok) throw new Error(body.error || 'Something went wrong.')
       setData(body)
-      if (!body.results.length) setError('No food places found there. Try a wider radius or a different request.')
+      if (!body.results.length) setError('No good matches found there. Try a wider radius or a different request.')
     } catch (e) {
       setError(e.message || 'Search failed.')
     } finally {
@@ -169,12 +202,22 @@ export default function App() {
     if (e.key === 'Enter') search()
   }
 
+  const pickCustom = () => {
+    setCustomOpen(true)
+    setRadius(kmToRadius(customKm))
+  }
+  const onCustomKm = (v) => {
+    setCustomKm(v)
+    setRadius(kmToRadius(v))
+  }
+
   return (
     <div className="wrap">
       <header className="masthead">
         <p className="wordmark">Where To</p>
         <h1 className="headline">
-          The nearby places you’re <em>least likely to regret</em>.
+          The nearby places<br />
+          you’re <em>least likely to regret</em>.
         </h1>
       </header>
 
@@ -209,13 +252,35 @@ export default function App() {
             {RADII.map((r) => (
               <button
                 key={r.value}
-                className={`chip ${radius === r.value ? 'active' : ''}`}
-                onClick={() => setRadius(r.value)}
+                className={`chip ${!customOpen && radius === r.value ? 'active' : ''}`}
+                onClick={() => {
+                  setCustomOpen(false)
+                  setRadius(r.value)
+                }}
               >
                 {r.label}
                 <small>{r.sub}</small>
               </button>
             ))}
+            <button className={`chip ${customOpen ? 'active' : ''}`} onClick={pickCustom}>
+              Custom
+              <small>set km</small>
+            </button>
+            {customOpen && (
+              <div className="custom-km">
+                <input
+                  type="number"
+                  min="0.2"
+                  max="50"
+                  step="0.5"
+                  value={customKm}
+                  onChange={(e) => onCustomKm(e.target.value)}
+                  onKeyDown={onKey}
+                  aria-label="Custom distance in kilometres"
+                />
+                <span>km</span>
+              </div>
+            )}
           </div>
         </div>
 
@@ -261,18 +326,19 @@ export default function App() {
             </div>
             <div className="res-intent">{data.intent.explanation}</div>
             <div className="res-count">
-              {data.count} place{data.count === 1 ? '' : 's'} ranked · scored on quality, confidence, proximity
-              {data.weights.fit ? ', and fit' : ''}
+              {data.count} place{data.count === 1 ? '' : 's'}
+              {data.relevanceApplied ? ' that fit' : ''} · ranked on quality, confidence &amp; proximity
             </div>
           </div>
           {data.results.map((p, i) => (
-            <Card key={p.id || i} place={p} index={i} />
+            <Card key={p.id || i} place={p} index={i} redditSub={data.redditSub} />
           ))}
           <footer>
-            <strong>How the score works.</strong> Quality is each place’s star rating pulled toward a fair baseline
-            when it has few reviews — so a 4.9 from six people can’t outrank a proven 4.5 from two thousand. Confidence
-            rewards a deep track record. Proximity favours what’s genuinely close within your radius. Fit reflects how
-            well a place matches what you asked for. Every number above is the real contribution to the total.
+            <strong>How the score works.</strong> Each place is scored out of 100 from three signals. Quality is its
+            star rating pulled toward a fair baseline when it has few reviews — so a 4.9 from six people can’t outrank a
+            proven 4.5 from two thousand. Confidence rewards a deep review track record. Proximity favours what’s
+            genuinely close within your radius. The bars show how strong each signal is; the weighting shifts with your
+            request. Places that don’t serve what you asked for are left out rather than ranked low.
           </footer>
         </section>
       )}

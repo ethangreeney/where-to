@@ -15,6 +15,7 @@ const FIELD_MASK = [
   'places.formattedAddress',
   'places.googleMapsUri',
   'places.editorialSummary',
+  'places.photos',
 ].join(',')
 
 // A place is food if its primary type reads like an eating/drinking place.

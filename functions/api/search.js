@@ -2,9 +2,31 @@
 // Body: { lat?, lng?, address?, radius (meters), query (free text) }
 // Returns: { center, intent, count, results, weights }
 
-import { parseIntent } from './_lib/intent.js'
+import { parseIntent, assessRelevance } from './_lib/intent.js'
 import { geocode, reverseGeocode, textSearch, nearbySearch, isFoodPlace } from './_lib/places.js'
 import { rankPlaces } from './_lib/rank.js'
+
+// Map a geocoded location label to a local food-ish subreddit for "what do
+// locals say" links. Best-effort; falls back to a plain Reddit search.
+const LOCAL_SUBS = [
+  ['auckland', 'auckland'],
+  ['wellington', 'wellington'],
+  ['christchurch', 'chch'],
+  ['queenstown', 'queenstown'],
+  ['new zealand', 'newzealand'],
+  ['sydney', 'sydney'],
+  ['melbourne', 'melbourne'],
+  ['brisbane', 'brisbane'],
+  ['perth', 'perth'],
+  ['adelaide', 'adelaide'],
+  ['london', 'london'],
+  ['dublin', 'dublin'],
+]
+function localSub(label) {
+  const l = (label || '').toLowerCase()
+  for (const [needle, sub] of LOCAL_SUBS) if (l.includes(needle)) return sub
+  return null
+}
 
 const json = (obj, status = 200) =>
   new Response(JSON.stringify(obj), {
@@ -67,8 +89,26 @@ export async function onRequestPost({ request, env }) {
   // 4. Keep only real food places inside the radius.
   const foodPlaces = places.filter(isFoodPlace)
 
-  // 5. Rank transparently.
-  const { results, weights } = rankPlaces(foodPlaces, center, radius, intent)
+  // 5. Relevance gate: when the diner named a specific food, drop candidates
+  // that don't actually serve it (a kebab shop for a "fish and chips" search).
+  // Only show what fits, rather than ranking irrelevant places with a low score.
+  let candidates = foodPlaces
+  let relevanceApplied = false
+  const wantedSpecificFood =
+    (intent.cuisines && intent.cuisines.length) || (intent.foodKeywords && intent.foodKeywords.length)
+  if (wantedSpecificFood && foodPlaces.length) {
+    const verdicts = await assessRelevance(rawQuery, foodPlaces, env)
+    if (verdicts) {
+      const kept = foodPlaces.filter((_, i) => (verdicts.get(i) ?? 1) >= 1)
+      if (kept.length) {
+        candidates = kept
+        relevanceApplied = true
+      }
+    }
+  }
+
+  // 6. Rank transparently.
+  const { results, weights } = rankPlaces(candidates, center, radius, intent)
 
   // Distance hard-filter: text search biases rather than restricts, so trim
   // anything beyond the chosen radius (keep a little slack for edge rounding).
@@ -80,6 +120,8 @@ export async function onRequestPost({ request, env }) {
     intent,
     count: within.length,
     weights,
+    relevanceApplied,
+    redditSub: localSub(centerLabel),
     results: within.slice(0, 15),
   })
 }

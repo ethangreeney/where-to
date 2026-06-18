@@ -87,6 +87,91 @@ Extract their intent. Be literal — only set a field if the text actually impli
   }
 }
 
+// ---- Relevance gate ----------------------------------------------------
+// After we fetch candidates, decide which ones actually serve what the diner
+// asked for. Google's text search is fuzzy ("fish and chips" can surface a
+// kebab shop), so we ask Gemini to judge each candidate. Returns a Map of
+// index -> relevance (2 clearly serves it, 1 plausibly, 0 not), or null if the
+// judgement is unavailable (in which case the caller shows everything).
+
+const RELEVANCE_SCHEMA = {
+  type: 'object',
+  properties: {
+    verdicts: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          index: { type: 'integer' },
+          relevance: { type: 'integer', description: '2 = clearly serves it, 1 = plausibly, 0 = does not' },
+        },
+        required: ['index', 'relevance'],
+      },
+    },
+  },
+  required: ['verdicts'],
+}
+
+export async function assessRelevance(rawQuery, places, env) {
+  const query = (rawQuery || '').trim()
+  if (!query || !places.length) return null
+
+  const apiKey = env.GEMINI_API_KEY
+  const model = env.GEMINI_MODEL || 'gemini-3.1-flash-lite'
+  if (!apiKey) return null
+
+  const lines = places
+    .map((p, i) => {
+      const name = p.displayName?.text || 'Unnamed'
+      const type = p.primaryTypeDisplayName?.text || p.primaryType || 'place'
+      const types = (p.types || []).slice(0, 6).join(', ')
+      const summary = p.editorialSummary?.text || ''
+      return `${i}. ${name} — ${type}${types ? ` [${types}]` : ''}${summary ? ` — ${summary}` : ''}`
+    })
+    .join('\n')
+
+  const prompt = `A diner asked for: "${query}".
+For each candidate below, judge whether it actually serves / matches that request.
+relevance: 2 = clearly serves it, 1 = plausibly serves it, 0 = does not serve it.
+Be strict about the food type: a kebab shop does NOT serve fish and chips (0); a sushi bar does NOT serve burgers (0); a pizzeria does NOT serve ramen (0). But note local conventions: in New Zealand / Australia / the UK a generic "Takeaway" or "Takeout Restaurant" very often serves fish and chips (1–2), and a place named "Fisheries", "Seafood" or "Fish & Chips" clearly does (2). Judge from the name, type, and description.
+Return a verdict for every index.
+Candidates:
+${lines}`
+
+  try {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: {
+            responseMimeType: 'application/json',
+            responseSchema: RELEVANCE_SCHEMA,
+            temperature: 0,
+          },
+        }),
+      }
+    )
+    if (!res.ok) return null
+    const data = await res.json()
+    const jsonText = data.candidates?.[0]?.content?.parts?.[0]?.text
+    if (!jsonText) return null
+    const parsed = JSON.parse(jsonText)
+    const map = new Map()
+    for (const v of parsed.verdicts || []) {
+      if (Number.isInteger(v.index)) {
+        const r = Number.isInteger(v.relevance) ? v.relevance : 1
+        map.set(v.index, Math.max(0, Math.min(2, r)))
+      }
+    }
+    return map.size ? map : null
+  } catch {
+    return null
+  }
+}
+
 const OCCASION_PHRASE = {
   quick: 'for a quick bite',
   date: 'for date night',
